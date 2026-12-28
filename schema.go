@@ -208,8 +208,79 @@ func (a *App) handleApiSchema(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleApiAttrSingle reports whether an attribute type is SINGLE-VALUE
-// according to the server's subschema (following SUP chains).
+// binarySyntaxOIDs are LDAP syntaxes whose values are not text. Octet String is
+// omitted on purpose (userPassword uses it); those values are sniffed by content.
+var binarySyntaxOIDs = map[string]bool{
+	"1.3.6.1.4.1.1466.115.121.1.4":  true, // Audio
+	"1.3.6.1.4.1.1466.115.121.1.5":  true, // Binary
+	"1.3.6.1.4.1.1466.115.121.1.8":  true, // Certificate
+	"1.3.6.1.4.1.1466.115.121.1.9":  true, // Certificate List
+	"1.3.6.1.4.1.1466.115.121.1.10": true, // Certificate Pair
+	"1.3.6.1.4.1.1466.115.121.1.23": true, // Fax
+	"1.3.6.1.4.1.1466.115.121.1.28": true, // JPEG
+}
+
+type attrTraits struct {
+	Single bool
+	Binary bool
+}
+
+// loadAttrTraits reads the subschema and returns lower-cased attribute name
+// (and aliases) -> traits, resolving SINGLE-VALUE and SYNTAX through SUP chains.
+func loadAttrTraits(conn ldapSearcher) map[string]attrTraits {
+	out := map[string]attrTraits{}
+	res, err := conn.Search(ldap.NewSearchRequest("", ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"subschemaSubentry"}, nil))
+	if err != nil || len(res.Entries) == 0 {
+		return out
+	}
+	dn := res.Entries[0].GetAttributeValue("subschemaSubentry")
+	if dn == "" {
+		dn = "cn=Subschema"
+	}
+	sres, err := conn.Search(ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"attributeTypes"}, nil))
+	if err != nil || len(sres.Entries) == 0 {
+		return out
+	}
+	reSup := regexp.MustCompile(`SUP\s+'?([A-Za-z0-9._-]+)`)
+	reSyn := regexp.MustCompile(`SYNTAX\s+'?([0-9.]+)`)
+	defs := map[string]string{}
+	var names []string
+	for _, raw := range sres.Entries[0].GetAttributeValues("attributeTypes") {
+		for _, n := range parseNames(raw) {
+			defs[strings.ToLower(n)] = raw
+			names = append(names, strings.ToLower(n))
+		}
+	}
+	for _, n := range names {
+		var t attrTraits
+		syntaxSeen := false
+		cur := n
+		for i := 0; i < 10; i++ {
+			raw, ok := defs[cur]
+			if !ok {
+				break
+			}
+			if strings.Contains(raw, " SINGLE-VALUE") {
+				t.Single = true
+			}
+			if !syntaxSeen {
+				if m := reSyn.FindStringSubmatch(raw); len(m) > 1 {
+					syntaxSeen = true
+					t.Binary = binarySyntaxOIDs[m[1]]
+				}
+			}
+			m := reSup.FindStringSubmatch(raw)
+			if len(m) < 2 {
+				break
+			}
+			cur = strings.ToLower(m[1])
+		}
+		out[n] = t
+	}
+	return out
+}
+
+// handleApiAttrSingle reports whether an attribute is SINGLE-VALUE and/or binary.
 func (a *App) handleApiAttrSingle(w http.ResponseWriter, r *http.Request) {
 	attr := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("attr")))
 	if attr == "" {
@@ -222,42 +293,12 @@ func (a *App) handleApiAttrSingle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-
-	single := false
-	res, err := conn.Search(ldap.NewSearchRequest("", ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"subschemaSubentry"}, nil))
-	if err == nil && len(res.Entries) > 0 {
-		dn := res.Entries[0].GetAttributeValue("subschemaSubentry")
-		if dn == "" {
-			dn = "cn=Subschema"
-		}
-		if sres, err := conn.Search(ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"attributeTypes"}, nil)); err == nil && len(sres.Entries) > 0 {
-			reSup := regexp.MustCompile(`SUP\s+'?([A-Za-z0-9._-]+)`)
-			defs := map[string]string{}
-			for _, raw := range sres.Entries[0].GetAttributeValues("attributeTypes") {
-				for _, n := range parseNames(raw) {
-					defs[strings.ToLower(n)] = raw
-				}
-			}
-			name := attr
-			for i := 0; i < 10; i++ {
-				raw, ok := defs[name]
-				if !ok {
-					break
-				}
-				if strings.Contains(raw, " SINGLE-VALUE") {
-					single = true
-					break
-				}
-				m := reSup.FindStringSubmatch(raw)
-				if len(m) < 2 {
-					break
-				}
-				name = strings.ToLower(m[1])
-			}
-		}
+	t := loadAttrTraits(conn)[strings.SplitN(attr, ";", 2)[0]]
+	if strings.Contains(attr, ";binary") || isBinaryAttributeValue(attr, nil) {
+		t.Binary = true
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]bool{"single": single})
+	json.NewEncoder(w).Encode(map[string]bool{"single": t.Single, "binary": t.Binary})
 }
 
 type SchemaDef struct {

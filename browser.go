@@ -440,8 +440,11 @@ func (a *App) handleApiEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	traits := loadAttrTraits(conn)
 	attrs := make(map[string][]string)
 	for _, attr := range res.Entries[0].Attributes {
+		baseName := strings.ToLower(strings.SplitN(attr.Name, ";", 2)[0])
+		schemaBinary := traits[baseName].Binary || strings.Contains(strings.ToLower(attr.Name), ";binary")
 		if len(attr.ByteValues) == 0 {
 			attrs[attr.Name] = attr.Values
 			continue
@@ -449,7 +452,7 @@ func (a *App) handleApiEntry(w http.ResponseWriter, r *http.Request) {
 
 		vals := make([]string, 0, len(attr.ByteValues))
 		for i, raw := range attr.ByteValues {
-			if isBinaryAttributeValue(attr.Name, raw) {
+			if schemaBinary || isBinaryAttributeValue(attr.Name, raw) {
 				vals = append(vals, encodeBinaryAttributeValue(attr.Name, raw))
 				continue
 			}
@@ -1341,7 +1344,7 @@ const browseHTML = `<!doctype html>
       </div>
       <div id="add-attr-panel" style="display:none; margin-bottom: 15px; padding: 10px; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 4px;">
         <div class="inline-editor-row">
-          <select id="add-attr-select" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);"></select>
+          <select id="add-attr-select" onchange="autoSelectAddMode()" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);"></select>
           <select id="add-attr-mode" onchange="updateAddAttrMode()" aria-label="Value type" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);">
             <option value="text">Text</option>
             <option value="base64">Base64</option>
@@ -2549,6 +2552,17 @@ const browseHTML = `<!doctype html>
             sel.appendChild(opt);
         });
         document.getElementById('add-attr-panel').style.display = 'block';
+        autoSelectAddMode();
+    }
+
+    async function autoSelectAddMode() {
+        const attr = document.getElementById('add-attr-select').value;
+        if (!attr) return;
+        const res = await fetch('/api/attr_single?attr=' + encodeURIComponent(attr));
+        if (!res.ok || document.getElementById('add-attr-select').value !== attr) return;
+        const info = await res.json();
+        document.getElementById('add-attr-mode').value = info.binary ? 'file' : 'text';
+        updateAddAttrMode();
     }
 
     function updateAddAttrMode() {
