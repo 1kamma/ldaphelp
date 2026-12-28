@@ -446,6 +446,7 @@ func main() {
 	mux.HandleFunc("/api/children", app.handleApiChildren)
 	mux.HandleFunc("/api/entry", app.handleApiEntry)
 	mux.HandleFunc("/api/schema", app.handleApiSchema)
+	mux.HandleFunc("/api/attr_single", app.handleApiAttrSingle)
 	mux.HandleFunc("/api/managed_resources", app.handleManagedResources)
 	mux.HandleFunc("/api/attached_schema", app.handleAttachedSchema)
 	mux.HandleFunc("/api/backups", app.handleBackup)

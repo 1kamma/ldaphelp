@@ -2557,6 +2557,44 @@ const browseHTML = `<!doctype html>
         document.getElementById('add-attr-file').style.display = mode === 'file' ? '' : 'none';
     }
 
+    const singleValueCache = {};
+    async function isSingleValueAttr(attr) {
+        const key = attr.toLowerCase();
+        if (!(key in singleValueCache)) {
+            try {
+                const res = await fetch('/api/attr_single?attr=' + encodeURIComponent(attr));
+                singleValueCache[key] = res.ok ? !!(await res.json()).single : false;
+            } catch (e) {
+                singleValueCache[key] = false;
+            }
+        }
+        return singleValueCache[key];
+    }
+
+    // Pick one or more files and append them as additional values of attr.
+    function addBinaryFiles(attr) {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.onchange = async () => {
+            const files = Array.from(input.files || []);
+            if (!files.length) return;
+            const vals = await Promise.all(files.map(readFileAsBase64));
+            const res = await fetch('/api/modify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dn: currentEntryDN, add_base64: { [attr]: vals } })
+            });
+            if (res.ok) {
+                isEditing = false;
+                loadEntry(currentEntryDN);
+            } else {
+                alert('Failed to add file: ' + await res.text());
+            }
+        };
+        input.click();
+    }
+
     function readFileAsBase64(file) {
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
@@ -2640,7 +2678,22 @@ const browseHTML = `<!doctype html>
                     remove.className = 'btn attribute-remove';
                     remove.textContent = 'Remove attribute';
                     remove.onclick = () => deleteAttr(attr);
-                    cell.append(help, file, remove);
+                    const addMore = document.createElement('button');
+                    addMore.className = 'btn';
+                    addMore.textContent = 'Add file';
+                    addMore.style.display = 'none';
+                    addMore.setAttribute('aria-label', 'Add another file to ' + attr);
+                    addMore.onclick = () => addBinaryFiles(attr);
+                    cell.append(help, file, addMore, remove);
+                    isSingleValueAttr(attr).then(single => {
+                        if (single) return;
+                        addMore.style.display = '';
+                        cell.oncontextmenu = (e) => {
+                            if (!isEditing) return;
+                            e.preventDefault();
+                            showContextMenuAt(e.pageX, e.pageY, [{ name: 'Add file', action: () => addBinaryFiles(attr) }]);
+                        };
+                    });
                     return;
                 }
                 cell.replaceChildren();

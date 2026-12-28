@@ -208,6 +208,58 @@ func (a *App) handleApiSchema(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleApiAttrSingle reports whether an attribute type is SINGLE-VALUE
+// according to the server's subschema (following SUP chains).
+func (a *App) handleApiAttrSingle(w http.ResponseWriter, r *http.Request) {
+	attr := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("attr")))
+	if attr == "" {
+		http.Error(w, "missing attr", http.StatusBadRequest)
+		return
+	}
+	conn, err := getLDAPConn(w, r, a.cfg)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	defer conn.Close()
+
+	single := false
+	res, err := conn.Search(ldap.NewSearchRequest("", ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"subschemaSubentry"}, nil))
+	if err == nil && len(res.Entries) > 0 {
+		dn := res.Entries[0].GetAttributeValue("subschemaSubentry")
+		if dn == "" {
+			dn = "cn=Subschema"
+		}
+		if sres, err := conn.Search(ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", []string{"attributeTypes"}, nil)); err == nil && len(sres.Entries) > 0 {
+			reSup := regexp.MustCompile(`SUP\s+'?([A-Za-z0-9._-]+)`)
+			defs := map[string]string{}
+			for _, raw := range sres.Entries[0].GetAttributeValues("attributeTypes") {
+				for _, n := range parseNames(raw) {
+					defs[strings.ToLower(n)] = raw
+				}
+			}
+			name := attr
+			for i := 0; i < 10; i++ {
+				raw, ok := defs[name]
+				if !ok {
+					break
+				}
+				if strings.Contains(raw, " SINGLE-VALUE") {
+					single = true
+					break
+				}
+				m := reSup.FindStringSubmatch(raw)
+				if len(m) < 2 {
+					break
+				}
+				name = strings.ToLower(m[1])
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]bool{"single": single})
+}
+
 type SchemaDef struct {
 	CanEdit        bool              `json:"canEdit"`
 	ObjectClasses  []SchemaClassAttr `json:"objectClasses"`
