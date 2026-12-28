@@ -101,6 +101,9 @@ type Settings struct {
 	DefaultGroup     string                    `yaml:"default_group" json:"default_group"`
 	DefaultGIDNumber string                    `yaml:"default_gid_number" json:"default_gid_number"`
 	Session          SessionSettings           `yaml:"session" json:"session"`
+	// BinaryAttributes lists attribute names (lower-case) the admin marked as
+	// binary in the schema editor, overriding schema/content detection.
+	BinaryAttributes []string `yaml:"binary_attributes" json:"binary_attributes"`
 
 	// New: controls whether logo/favicon are embedded (served from DB) or redirected (external URL)
 	Assets EmbeddedAssetSettings `yaml:"assets" json:"assets"`

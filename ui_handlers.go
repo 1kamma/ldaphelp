@@ -478,6 +478,7 @@ var schemaAttributeTypesTemplate = template.Must(template.New("schema-attribute-
       </div>
       {{if gt (len .Aliases) 1}}<div style="margin-bottom:8px;"><strong>Aliases:</strong> {{range $i, $a := .Aliases}}{{if gt $i 0}}<span class="type-badge">{{$a}}</span>{{end}}{{end}}</div>{{end}}
       {{if .Desc}}<div style="margin-bottom:8px;"><strong>Description:</strong> {{.Desc}}</div>{{end}}
+      {{if .Name}}<label style="display:block;margin-bottom:8px;"><input type="checkbox" data-attr="{{.Name}}" {{if .Binary}}checked{{end}} onchange="setBinaryAttribute(this)"> Treat as binary</label>{{end}}
       {{if .Syntax}}<div style="margin-bottom:8px;"><strong>Syntax:</strong> <span class="type-badge" style="font-family:monospace;">{{.Syntax}}</span></div>{{end}}
       <details style="margin-top:10px;">
         <summary style="cursor:pointer;color:#888;font-size:12px;">Raw Definition</summary>
@@ -523,6 +524,7 @@ func (a *App) handleUISchemaAttributeTypes(w http.ResponseWriter, r *http.Reques
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	a.markBinaryAttrs(data.AttributeTypes)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = schemaAttributeTypesTemplate.Execute(w, schemaFragmentData{CanEdit: data.CanEdit, SchemaAttr: "olcAttributeTypes", AttributeTypes: data.AttributeTypes})
 }

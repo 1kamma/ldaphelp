@@ -573,5 +573,6 @@ func (a *App) handleAttachedSchema(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "attached schema read failed", http.StatusBadGateway)
 		return
 	}
+	a.markBinaryAttrs(schema.AttributeTypes)
 	managedJSON(w, schema)
 }

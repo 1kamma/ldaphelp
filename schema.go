@@ -280,6 +280,71 @@ func loadAttrTraits(conn ldapSearcher) map[string]attrTraits {
 	return out
 }
 
+func (a *App) isConfiguredBinary(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(strings.SplitN(name, ";", 2)[0]))
+	for _, n := range a.cfg.Settings.BinaryAttributes {
+		if strings.ToLower(n) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// markBinaryAttrs sets the Binary flag on attribute definitions (any alias matches).
+func (a *App) markBinaryAttrs(defs []SchemaAttrDef) {
+	for i := range defs {
+		for _, n := range defs[i].Aliases {
+			if a.isConfiguredBinary(n) {
+				defs[i].Binary = true
+				break
+			}
+		}
+	}
+}
+
+// handleApiBinaryAttribute adds/removes an attribute from the configured binary list.
+func (a *App) handleApiBinaryAttribute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Attr   string `json:"attr"`
+		Binary bool   `json:"binary"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(req.Attr))
+	if name == "" {
+		http.Error(w, "missing attr", http.StatusBadRequest)
+		return
+	}
+	conn, err := getLDAPConn(w, r, a.cfg)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	conn.Close()
+
+	list := make([]string, 0, len(a.cfg.Settings.BinaryAttributes)+1)
+	for _, n := range a.cfg.Settings.BinaryAttributes {
+		if strings.ToLower(n) != name {
+			list = append(list, n)
+		}
+	}
+	if req.Binary {
+		list = append(list, name)
+	}
+	a.cfg.Settings.BinaryAttributes = list
+	if err := SaveSettingsToDB(a.cfg.Settings); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleApiAttrSingle reports whether an attribute is SINGLE-VALUE and/or binary.
 func (a *App) handleApiAttrSingle(w http.ResponseWriter, r *http.Request) {
 	attr := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("attr")))
@@ -294,7 +359,7 @@ func (a *App) handleApiAttrSingle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	t := loadAttrTraits(conn)[strings.SplitN(attr, ";", 2)[0]]
-	if strings.Contains(attr, ";binary") || isBinaryAttributeValue(attr, nil) {
+	if strings.Contains(attr, ";binary") || isBinaryAttributeValue(attr, nil) || a.isConfiguredBinary(attr) {
 		t.Binary = true
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -336,6 +401,7 @@ type SchemaAttrDef struct {
 	Syntax      string   `json:"syntax"`
 	Desc        string   `json:"desc"`
 	SingleValue bool     `json:"singleValue"`
+	Binary      bool     `json:"binary"` // configured as binary in app settings
 }
 
 func parseAttributeType(at string) *SchemaAttrDef {
@@ -563,6 +629,7 @@ func (a *App) handleApiSchemaManagerList(w http.ResponseWriter, r *http.Request)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	a.markBinaryAttrs(schemaDef.AttributeTypes)
 	json.NewEncoder(w).Encode(schemaDef)
 }
 
@@ -610,6 +677,7 @@ func (a *App) handleApiReplicaSchemaManagerList(w http.ResponseWriter, r *http.R
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	a.markBinaryAttrs(schemaDef.AttributeTypes)
 	json.NewEncoder(w).Encode(schemaDef)
 }
 

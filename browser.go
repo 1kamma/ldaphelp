@@ -354,6 +354,9 @@ func (a *App) handleApiSettingsPost(w http.ResponseWriter, r *http.Request) {
 	if s.UI.TypeActions == nil {
 		s.UI.TypeActions = a.cfg.Settings.UI.TypeActions
 	}
+	if s.BinaryAttributes == nil {
+		s.BinaryAttributes = a.cfg.Settings.BinaryAttributes
+	}
 	a.cfg.Settings = s
 	SaveSettingsToDB(s)
 	w.WriteHeader(http.StatusOK)
@@ -444,7 +447,7 @@ func (a *App) handleApiEntry(w http.ResponseWriter, r *http.Request) {
 	attrs := make(map[string][]string)
 	for _, attr := range res.Entries[0].Attributes {
 		baseName := strings.ToLower(strings.SplitN(attr.Name, ";", 2)[0])
-		schemaBinary := traits[baseName].Binary || strings.Contains(strings.ToLower(attr.Name), ";binary")
+		schemaBinary := traits[baseName].Binary || a.isConfiguredBinary(attr.Name) || strings.Contains(strings.ToLower(attr.Name), ";binary")
 		if len(attr.ByteValues) == 0 {
 			attrs[attr.Name] = attr.Values
 			continue
@@ -3391,6 +3394,21 @@ function showLocalSchemaTab(attr) {
     }
 }
 
+async function setBinaryAttribute(box) {
+    const want = box.checked;
+    const res = await fetch('/api/binary_attribute', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ attr: box.dataset.attr, binary: want })
+    });
+    if (!res.ok) {
+        box.checked = !want;
+        alert('Failed to save binary setting: ' + await res.text());
+        return;
+    }
+    if (typeof singleValueCache !== 'undefined') delete singleValueCache[box.dataset.attr.toLowerCase()];
+}
+
 function renderSchemaManagerData(schemaDef, attr) {
     const objectClasses = Array.isArray(schemaDef.objectClasses) ? schemaDef.objectClasses : [];
     const attributeTypes = Array.isArray(schemaDef.attributeTypes) ? schemaDef.attributeTypes : [];
@@ -3405,6 +3423,7 @@ function renderSchemaManagerData(schemaDef, attr) {
                 '</div>' +
                 ((item.aliases || []).length > 1 ? '<div style="margin-bottom:8px;"><strong>Aliases:</strong> ' + item.aliases.slice(1).map(a => '<span class="type-badge">' + escapeHTML(a) + '</span>').join('') + '</div>' : '') +
                 (item.desc ? '<div style="margin-bottom:8px;"><strong>Description:</strong> ' + escapeHTML(item.desc) + '</div>' : '') +
+                (item.name ? '<label style="display:block;margin-bottom:8px;"><input type="checkbox" data-attr="' + escapeHTML(item.name) + '"' + (item.binary ? ' checked' : '') + ' onchange="setBinaryAttribute(this)"> Treat as binary</label>' : '') +
                 (item.syntax ? '<div style="margin-bottom:8px;"><strong>Syntax:</strong> <span class="type-badge" style="font-family:monospace;">' + escapeHTML(item.syntax) + '</span></div>' : '') +
                 '<details style="margin-top:10px;"><summary style="cursor:pointer;color:#888;font-size:12px;">Raw Definition</summary><pre class="schema-raw">' + escapeHTML(item.raw || '') + '</pre></details>' +
                 '</div>';
