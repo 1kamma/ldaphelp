@@ -379,6 +379,36 @@ func isBinaryAttributeValue(attrName string, raw []byte) bool {
 	return false
 }
 
+// decodeBase64ValueMap decodes base64 values (optionally with a "base64:" or
+// data-URI prefix, and whitespace) into raw byte strings for LDAP.
+func decodeBase64ValueMap(in map[string][]string) (map[string][]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string][]string, len(in))
+	for attr, vals := range in {
+		for _, v := range vals {
+			v = strings.TrimSpace(v)
+			v = strings.TrimPrefix(v, "base64:")
+			if strings.HasPrefix(v, "data:") {
+				if i := strings.Index(v, ","); i >= 0 {
+					v = v[i+1:]
+				}
+			}
+			v = strings.Join(strings.Fields(v), "")
+			raw, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(v, "="))
+			}
+			if err != nil {
+				return nil, fmt.Errorf("invalid base64 for %s: %v", attr, err)
+			}
+			out[attr] = append(out[attr], string(raw))
+		}
+	}
+	return out, nil
+}
+
 func encodeBinaryAttributeValue(attrName string, raw []byte) string {
 	contentType := http.DetectContentType(raw)
 	encoded := base64.StdEncoding.EncodeToString(raw)
@@ -443,8 +473,21 @@ func (a *App) handleApiModify(w http.ResponseWriter, r *http.Request) {
 		Add          map[string][]string `json:"add"`
 		Delete       []string            `json:"delete"`
 		DeleteValues map[string][]string `json:"delete_values"`
+		// Base64 variants carry binary values; they are decoded before sending to LDAP.
+		AddBase64     map[string][]string `json:"add_base64"`
+		ReplaceBase64 map[string][]string `json:"replace_base64"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	addBin, err := decodeBase64ValueMap(req.AddBase64)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	replaceBin, err := decodeBase64ValueMap(req.ReplaceBase64)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -460,7 +503,13 @@ func (a *App) handleApiModify(w http.ResponseWriter, r *http.Request) {
 	for k, v := range req.Replace {
 		modReq.Replace(k, v)
 	}
+	for k, v := range replaceBin {
+		modReq.Replace(k, v)
+	}
 	for k, v := range req.Add {
+		modReq.Add(k, v)
+	}
+	for k, v := range addBin {
 		modReq.Add(k, v)
 	}
 	for _, k := range req.Delete {
@@ -1293,7 +1342,13 @@ const browseHTML = `<!doctype html>
       <div id="add-attr-panel" style="display:none; margin-bottom: 15px; padding: 10px; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 4px;">
         <div class="inline-editor-row">
           <select id="add-attr-select" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);"></select>
+          <select id="add-attr-mode" onchange="updateAddAttrMode()" aria-label="Value type" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);">
+            <option value="text">Text</option>
+            <option value="base64">Base64</option>
+            <option value="file">Upload file (binary)</option>
+          </select>
           <input type="text" id="add-attr-val" style="padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border);">
+          <input type="file" id="add-attr-file" style="display:none; color: var(--text);">
           <button class="btn" style="background: #10b981; padding: 4px 8px;" onclick="addAttribute()">Add</button>
         </div>
       </div>
@@ -2482,6 +2537,9 @@ const browseHTML = `<!doctype html>
         const sel = document.getElementById('add-attr-select');
         sel.innerHTML = '';
         document.getElementById('add-attr-val').value = '';
+        document.getElementById('add-attr-file').value = '';
+        document.getElementById('add-attr-mode').value = 'text';
+        updateAddAttrMode();
         const existing = Object.keys(currentEntryData).map(k => k.toLowerCase());
         const available = [...(schema.must||[]), ...(schema.may||[])].filter(a => !existing.includes(a.toLowerCase()));
         available.sort().forEach(a => {
@@ -2493,24 +2551,58 @@ const browseHTML = `<!doctype html>
         document.getElementById('add-attr-panel').style.display = 'block';
     }
 
+    function updateAddAttrMode() {
+        const mode = document.getElementById('add-attr-mode').value;
+        document.getElementById('add-attr-val').style.display = mode === 'file' ? 'none' : '';
+        document.getElementById('add-attr-file').style.display = mode === 'file' ? '' : 'none';
+    }
+
+    function readFileAsBase64(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const url = String(reader.result || '');
+                resolve(url.slice(url.indexOf(',') + 1));
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }
+
     async function addAttribute() {
         const attr = document.getElementById('add-attr-select').value;
+        const mode = document.getElementById('add-attr-mode').value;
         const val = document.getElementById('add-attr-val').value;
-        if (!attr || val === "") return;
+        const fileInput = document.getElementById('add-attr-file');
+        if (!attr) return;
+
+        let body = { dn: currentEntryDN };
+        if (mode === 'file') {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) { alert('Choose a file to upload.'); return; }
+            body.add_base64 = { [attr]: [await readFileAsBase64(file)] };
+        } else if (mode === 'base64') {
+            if (val.trim() === '') return;
+            body.add_base64 = { [attr]: [val] };
+        } else {
+            if (val === '') return;
+            body.add = { [attr]: [val] };
+        }
 
         const res = await fetch('/api/modify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dn: currentEntryDN, add: { [attr]: [val] } })
+            body: JSON.stringify(body)
         });
 
         if (res.ok) {
             isEditing = false;
             document.getElementById('add-attr-val').value = '';
+            fileInput.value = '';
             loadEntry(currentEntryDN);
             document.getElementById('add-attr-panel').style.display = 'none';
         } else {
-            alert('Failed to add attribute.');
+            alert('Failed to add attribute: ' + await res.text());
         }
     }
 
@@ -2537,7 +2629,18 @@ const browseHTML = `<!doctype html>
                     return;
                 }
                 if (currentEntryData[attr].some(isBinaryDisplayValue)) {
-                    cell.style.opacity = '0.5';
+                    const help = document.createElement('div');
+                    help.className = 'attribute-editor-help';
+                    help.textContent = 'Binary: choose a file to replace all values';
+                    const file = document.createElement('input');
+                    file.type = 'file';
+                    file.className = 'binary-replace-input';
+                    file.setAttribute('aria-label', 'Replace ' + attr + ' with file');
+                    const remove = document.createElement('button');
+                    remove.className = 'btn attribute-remove';
+                    remove.textContent = 'Remove attribute';
+                    remove.onclick = () => deleteAttr(attr);
+                    cell.append(help, file, remove);
                     return;
                 }
                 cell.replaceChildren();
@@ -2577,10 +2680,16 @@ const browseHTML = `<!doctype html>
 
     async function saveEdits() {
         const replace = {};
+        const replaceBase64 = {};
         const cells = document.querySelectorAll('.val-cell');
-        cells.forEach(cell => {
+        for (const cell of cells) {
             const attr = cell.dataset.attr;
-            if (pendingDeletes.includes(attr)) return;
+            if (pendingDeletes.includes(attr)) continue;
+            const fileInput = cell.querySelector('.binary-replace-input');
+            if (fileInput && fileInput.files && fileInput.files[0]) {
+                replaceBase64[attr] = [await readFileAsBase64(fileInput.files[0])];
+                continue;
+            }
             const input = cell.querySelector('textarea');
             if (input) {
                 const newVals = input.value.split('\n').map(s => s.trim()).filter(s => s !== '');
@@ -2589,9 +2698,9 @@ const browseHTML = `<!doctype html>
                     replace[attr] = newVals;
                 }
             }
-        });
+        }
 
-        if (Object.keys(replace).length === 0 && pendingDeletes.length === 0) {
+        if (Object.keys(replace).length === 0 && Object.keys(replaceBase64).length === 0 && pendingDeletes.length === 0) {
             toggleEdit();
             return;
         }
@@ -2599,7 +2708,7 @@ const browseHTML = `<!doctype html>
         const res = await fetch('/api/modify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dn: currentEntryDN, replace: replace, delete: pendingDeletes })
+            body: JSON.stringify({ dn: currentEntryDN, replace: replace, replace_base64: replaceBase64, delete: pendingDeletes })
         });
         if (res.ok) {
             pendingDeletes = [];
